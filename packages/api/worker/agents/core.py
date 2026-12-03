@@ -1,195 +1,135 @@
 import asyncio
 import json
 import logging
-import os
-from google.api_core.exceptions import ResourceExhausted
-from typing import Dict, Any, List
+import re
+from typing import Any
 
-from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_openai import ChatOpenAI
-from langchain_core.language_models import BaseChatModel
-from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import JsonOutputParser
-
-from .prompts import PROMPT_AGENTE_COMPETENCIA, COMPETENCIAS_INFO
-from shared.schemas import AvaliacaoCompetencia
 from shared.config import settings
+from shared.schemas import AvaliacaoBancaCompleta, AvaliacaoEspecialista
+
+from .prompts import PROMPT_RERANKER_ENEM, PROMPTS_POR_COMPETENCIA
+from .providers import llm_router
 
 logger = logging.getLogger(__name__)
 
-# Configuração Google Gemini / Perplexity
-# Pega do ambiente ou usa o Flash Latest como fallback
-LLM_PROVIDER = settings.LLM_PROVIDER.lower()
-MODEL_NAME = settings.LLM_MODEL
-
-# Temperaturas mais altas para correções mais humanas e menos mecânicas
-TEMP_CORRETOR_PADRAO = 0.35  # Corretor 2 (equilibrado)
-TEMP_CORRETOR_RIGOROSO = 0.30  # Corretor 1 (atento mas justo)
-
-# Personas humanizadas: Professores encorajadores que querem ajudar
-PERSONAS = {
-    "Corretor 1": "Você é um PROFESSOR EXPERIENTE e JUSTO. Valorize os pontos fortes do texto antes de apontar melhorias. Dê notas altas (160-200) para textos bem escritos. Reserve notas baixas apenas para problemas graves. Seu objetivo é AJUDAR o aluno a melhorar.",
-    "Corretor 2": "Você é um MENTOR ENCORAJADOR. Reconheça o esforço do aluno e destaque qualidades. Seja generoso com textos que demonstram competência. Notas 180-200 são para textos muito bons (não precisam ser perfeitos). Ajude o aluno a crescer com feedback construtivo.",
-    "Corretor Supervisor": "Você é um AVALIADOR EQUILIBRADO que busca o melhor no texto do aluno. Valorize a estrutura, clareza e esforço. Seja justo e reconheça quando o texto merece nota alta. Feedback construtivo e motivador.",
+# Temperaturas individuais por competência (calibradas pela natureza cognitiva de cada competência)
+TEMPERATURAS_COMPETENCIA: dict[int, float] = {
+    1: 0.0,   # C1 (Norma Culta): determinística
+    2: 0.05,  # C2 (Tema e Repertório): leve flexibilidade semântica
+    3: 0.05,  # C3 (Projeto de Texto e Argumentação): leve flexibilidade semântica
+    4: 0.0,   # C4 (Coesão): determinística
+    5: 0.0,   # C5 (Proposta de Intervenção): determinística
 }
-
-async def avaliar_competencia_individual(
-    llm: BaseChatModel, 
-    texto_redacao: str, 
-    tema: str, 
-    comp_info: Dict[str, Any],
-    instrucoes_persona: str
-) -> Dict[str, Any]:
-    """
-    Avalia uma competência.
-    """
-    # Loop infinito de "Semáforo" para Rate Limit
-    while True:
-        try:
-            parser = JsonOutputParser(pydantic_object=AvaliacaoCompetencia)
-            
-            chain = PROMPT_AGENTE_COMPETENCIA | llm | parser
-
-            # Aumentei o timeout aqui também por segurança
-            resultado = await chain.ainvoke({
-                "instrucoes_persona": instrucoes_persona,
-                "competencia_numero": comp_info["numero"],
-                "criterios_competencia": comp_info["criterios"],
-                "criterios_negativos": comp_info.get("criterios_negativos", ""), 
-                "redacao": texto_redacao,
-                "tema": tema,
-                "format_instructions": parser.get_format_instructions(),
-            })
-
-            return resultado
-
-        except ResourceExhausted as e:
-            # Semáforo Vermelho 🔴
-            wait_time = 30.0 # Default
-            # Tenta pegar tempo sugerido pelo Google
-            if hasattr(e, 'retry_after'):
-                wait_time = float(e.retry_after)
-            
-            logger.warning(f"Rate Limit (429) no Gemini. Pausando por {wait_time}s antes de tentar de novo...")
-            await asyncio.sleep(wait_time)
-            continue # Tenta de novo (Semáforo Verde 🟢)
-
-        except Exception as e:
-            logger.error(f"Erro ao avaliar competência {comp_info.get('numero')}: {e}")
-            return {
-                "competencia": comp_info.get("numero"),
-                "nota": 0,
-                "justificativa": f"Erro sistêmico: {str(e)}"
-            }
+TEMP_RERANKER = 0.0  # Reranker/Calibrador: máxima estabilidade ordinal
 
 
-async def _gerar_feedback_geral(
-    llm: BaseChatModel, 
-    avaliacoes: List[Dict[str, Any]]
-) -> str:
-    while True:
-        try:
-            prompt_comentario = ChatPromptTemplate.from_template(
-                "Com base nestas avaliações, escreva um feedback geral curto e motivador para o aluno. "
-                "Texto corrido apenas. Avaliações: {avaliacoes}"
-            )
-            chain = prompt_comentario | llm
-            resultado = await chain.ainvoke({"avaliacoes": json.dumps(avaliacoes, ensure_ascii=False)})
-            return resultado.content
-            
-        except ResourceExhausted as e:
-            # Semáforo Vermelho 🔴
-            wait_time = 30.0
-            logger.warning(f"Rate Limit no Feedback. Pausando por {wait_time}s...")
-            await asyncio.sleep(wait_time)
-            continue
+async def executar_especialista_competencia_async(
+    competencia: int,
+    texto_redacao: str,
+    tema: str,
+    semaphore: asyncio.Semaphore | None = None,
+) -> dict[str, Any]:
+    """Avalia uma única competência com prompt cirúrgico e temperatura dedicada."""
+    prompt = PROMPTS_POR_COMPETENCIA[competencia]
+    temperatura = TEMPERATURAS_COMPETENCIA[competencia]
 
-        except Exception as e:
-            logger.error(f"Erro ao gerar feedback geral: {e}")
-            return "Erro ao gerar comentário final."
-
-
-def get_llm_client(temperature: float = 0.2, json_mode: bool = True) -> BaseChatModel:
-    """
-    Fábrica de LLMs: Retorna Gemini ou Perplexity conforme configuração.
-    """
-    if LLM_PROVIDER == "perplexity":
-        pplx_key = settings.PPLX_API_KEY
-        if not pplx_key:
-            logger.error("PERPLEXITY_API_KEY não configurada!")
-        
-        return ChatOpenAI(
-            model=MODEL_NAME, 
-            temperature=temperature,
-            openai_api_key=pplx_key,
-            base_url="https://api.perplexity.ai",
-            max_tokens=2048,
-            timeout=60.0,
+    async def _run() -> AvaliacaoEspecialista:
+        return await llm_router.ainvoke_structured(
+            prompt=prompt,
+            schema=AvaliacaoEspecialista,
+            payload={"tema": tema, "redacao": texto_redacao},
+            temperature=temperatura,
         )
-    
-    # Default: Gemini
-    api_key = settings.GOOGLE_API_KEY
-    kwargs = {}
-    if json_mode:
-        kwargs["response_mime_type"] = "application/json"
 
-    return ChatGoogleGenerativeAI(
-        model=MODEL_NAME,
-        temperature=temperature,
-        google_api_key=api_key,
-        max_output_tokens=2048,
-        timeout=60.0,
-        model_kwargs=kwargs
-    )
-
-
-async def executar_correcao_completa_async(
-    id_corretor: str, 
-    texto_redacao: str, 
-    tema: str
-) -> Dict[str, Any]:
-    """
-    Orquestrador SEQUENCIAL (Modelo Gemini).
-    """
-    persona_instrucao = PERSONAS.get(id_corretor, PERSONAS["Corretor Supervisor"])
-    logger.info(f"[{id_corretor}] Iniciando correção COM {LLM_PROVIDER.upper()} e persona: {persona_instrucao[:30]}...")
-
-    temperatura = TEMP_CORRETOR_RIGOROSO if id_corretor == "Corretor 1" else TEMP_CORRETOR_PADRAO
-    
-    llm = get_llm_client(temperature=temperatura, json_mode=True)
-
-    resultados_competencias = []
-
-    # --- LOOP SEQUENCIAL ---
-    for info in COMPETENCIAS_INFO:
-        logger.info(f"[{id_corretor}] Processando Competência {info['numero']}...")
-        res = await avaliar_competencia_individual(llm, texto_redacao, tema, info, persona_instrucao)
-        resultados_competencias.append(res)
-
-    # Ordenação
-    resultados_competencias.sort(key=lambda x: x.get("competencia", 0))
-
-    # Cálculo
-    nota_final_calculada = 0
-    competencias_validas = 0
-    for r in resultados_competencias:
-        if isinstance(r, dict) and isinstance(r.get("nota"), (int, float)):
-            nota_final_calculada += r["nota"]
-            if r.get("nota", 0) > 0:
-                competencias_validas += 1
-
-    # Feedback (Se tudo deu certo)
+    if semaphore is not None:
+        async with semaphore:
+            resultado = await _run()
     else:
-        logger.info(f"[{id_corretor}] Gerando feedback final...")
-        # Instância sem JSON forçado para o texto livre
-        llm_texto = get_llm_client(temperature=0.7, json_mode=False)
-        comentario_geral = await _gerar_feedback_geral(llm_texto, resultados_competencias)
+        resultado = await _run()
 
-    logger.info(f"[{id_corretor}] FIM. Nota: {nota_final_calculada}")
+    data = resultado.model_dump()
+    data["competencia"] = competencia
+    # Trava determinística de Direitos Humanos na C5
+    if competencia == 5 and data.get("violacao_direitos_humanos"):
+        data["nota"] = 0
+    return data
 
+
+async def executar_banca_especialistas_async(
+    texto_redacao: str,
+    tema: str,
+) -> list[dict[str, Any]]:
+    """Dispara os 5 especialistas (C1..C5) em paralelo controlado por Semáforo."""
+    semaphore = asyncio.Semaphore(max(1, settings.LLM_MAX_CONCURRENCY))
+    resultados = await asyncio.gather(
+        *(
+            executar_especialista_competencia_async(comp, texto_redacao, tema, semaphore)
+            for comp in range(1, 6)
+        )
+    )
+    return sorted(resultados, key=lambda item: item["competencia"])
+
+
+def _extrair_metricas_superficie(texto_redacao: str) -> dict[str, int | float]:
+    """Extrai métricas objetivas de superfície (0ms) para reduzir compressão de escala."""
+    paragrafos = [p.strip() for p in texto_redacao.splitlines() if p.strip()]
+    palavras = re.findall(r"\b\w+\b", texto_redacao)
+    n_palavras = len(palavras)
+    n_paragrafos = len(paragrafos)
     return {
-        "competencias": resultados_competencias,
-        "nota_final": nota_final_calculada,
-        "comentarios_gerais": comentario_geral,
-        "id_corretor": id_corretor,
+        "n_palavras": n_palavras,
+        "n_paragrafos": n_paragrafos,
+        "media_palavras_paragrafo": round(n_palavras / max(1, n_paragrafos), 1),
     }
+
+
+async def executar_reranking_enem_async(
+    texto_redacao: str,
+    tema: str,
+    especialistas: list[dict[str, Any]],
+    rag_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Reranker/Calibrador holístico: calibra C1..C5 contra a régua real do ENEM com RAG."""
+    metricas_texto = _extrair_metricas_superficie(texto_redacao)
+    rag_com_metricas: dict[str, Any] = (
+        {**rag_context, "metricas_texto": metricas_texto}
+        if rag_context
+        else {"metricas_texto": metricas_texto}
+    )
+    rag_payload = json.dumps(rag_com_metricas, ensure_ascii=False)
+    # Passa apenas evidências factuais (sem nota/justificativa/análise que vazam o número do especialista)
+    # para eliminar 100% o Score Anchoring Bias no 2º corretor RAG
+    evidencias_sem_nota = [
+        {
+            "competencia": esp.get("competencia"),
+            "trechos_citados": esp.get("trechos_citados", []),
+            "elementos_c5": esp.get("elementos_c5", []),
+        }
+        for esp in especialistas
+    ]
+    resultado = await llm_router.ainvoke_structured(
+        prompt=PROMPT_RERANKER_ENEM,
+        schema=AvaliacaoBancaCompleta,
+        payload={
+            "tema": tema,
+            "redacao": texto_redacao,
+            "especialistas_json": json.dumps(evidencias_sem_nota, ensure_ascii=False),
+            "rag_context_json": rag_payload,
+        },
+        temperature=TEMP_RERANKER,
+        model_override=settings.LLM_RERANKER_MODEL,
+    )
+    data = resultado.model_dump()
+    data["competencias"].sort(key=lambda c: c["competencia"])
+
+    # Trava determinística anti-varredura negativa: impede o Reranker de derrubar >=3 competências em bloco
+    esp_by_c = {e["competencia"]: e["nota"] for e in especialistas}
+    esp_total = sum(esp_by_c.values())
+    dropped = [c for c in data["competencias"] if c["nota"] < esp_by_c.get(c["competencia"], c["nota"])]
+    if esp_total >= 480 and len(dropped) >= 3:
+        for comp in dropped:
+            comp["nota"] = esp_by_c[comp["competencia"]]
+
+    data["nota_final"] = sum(c["nota"] for c in data["competencias"])
+    data["id_corretor"] = "Reranker ENEM"
+    return data

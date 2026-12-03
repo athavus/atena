@@ -15,10 +15,6 @@ import { Colors } from "../../../constants/Colors";
 export default function HelpScreen() {
   const router = useRouter();
 
-  const handleContactSupport = () => {
-    Linking.openURL("mailto:suporte@atena.com.br");
-  };
-
   return (
     <SafeAreaView style={styles.container} edges={["top", "bottom"]}>
       <Header />

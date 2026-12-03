@@ -2,9 +2,9 @@
 """
 Teste Focado - Redações Baixas (<600)
 """
-import requests
-import json
 import time
+
+import requests
 
 TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0ZV9maW5hbEBleGVtcGxvLmNvbSIsImV4cCI6MTc2OTMxMTA2Nn0.7p52IpdNKXFpOrVVVbIns89QFaw3VJMtBnN-I4Nbq8k"
 BASE_URL = "http://localhost:8000/api/v1/redacoes/"
@@ -35,15 +35,36 @@ def enviar_redacao(redacao):
     try:
         resp = requests.post(BASE_URL, headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}, json=payload)
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
         return {"id": None, "error": str(e)}
 
 def consultar_resultado(redacao_id):
     try:
         resp = requests.get(f"{BASE_URL}{redacao_id}", headers={"Authorization": f"Bearer {TOKEN}"})
         return resp.json()
-    except:
+    except (requests.RequestException, ValueError):
         return {}
+
+def exibir_resultado(rid, nota_oficial, nome):
+    data = consultar_resultado(rid)
+    if data.get('status') != 'CONCLUIDO':
+        print(f"⏳ {nome:20s} | Status: {data.get('status')}")
+        return
+
+    res_json = data.get('resultado_json')
+    if not res_json:
+        print(f"[WARN] {nome:20s} | Oficial: {nota_oficial} → IA: ??? (JSON ausente)")
+        return
+
+    nota_ia = res_json['nota_final']
+    diff = nota_ia - nota_oficial
+    status = "[OK]" if abs(diff) <= 60 else "[WARN]"
+    print(f"{status} {nome:20s} | Oficial: {nota_oficial} → IA: {nota_ia} ({diff:+d})")
+
+    # Mostrar competências para debug
+    comps = res_json.get('competencias', [])
+    c_str = " | ".join([f"C{i+1}:{c['nota']}" for i, c in enumerate(comps)])
+    print(f"   {c_str}")
 
 def main():
     print("="*60)
@@ -70,24 +91,7 @@ def main():
     print("="*60)
     
     for rid, nota_oficial, nome in ids:
-        data = consultar_resultado(rid)
-        if data.get('status') == 'CONCLUIDO':
-            # Verificar se resultado_json existe
-            res_json = data.get('resultado_json')
-            if res_json:
-                nota_ia = res_json['nota_final']
-                diff = nota_ia - nota_oficial
-                status = "[OK]" if abs(diff) <= 60 else "[WARN]"
-                print(f"{status} {nome:20s} | Oficial: {nota_oficial} → IA: {nota_ia} ({diff:+d})")
-                
-                # Mostrar competências para debug
-                comps = res_json.get('competencias', [])
-                c_str = " | ".join([f"C{i+1}:{c['nota']}" for i, c in enumerate(comps)])
-                print(f"   {c_str}")
-            else:
-                 print(f"[WARN] {nome:20s} | Oficial: {nota_oficial} → IA: ??? (JSON ausente)")
-        else:
-            print(f"⏳ {nome:20s} | Status: {data.get('status')}")
+        exibir_resultado(rid, nota_oficial, nome)
 
 if __name__ == "__main__":
     main()

@@ -1,114 +1,118 @@
-import json
 import asyncio
-import re
-import math
-import time
-from sqlalchemy.orm import Session
-from google.api_core.exceptions import ResourceExhausted
+import logging
 
-from celery_app import celery_app
-from shared.models import SessionLocal, Redacao
-from agents.core import executar_correcao_completa_async
-from banca.rules import (
-    verificar_discrepancia,
-    calcular_nota_consolidada,
-    resolver_discrepancia_com_supervisor,
+from agents.core import (
+    executar_banca_especialistas_async,
+    executar_reranking_enem_async,
 )
+from agents.rag import buscar_contexto_rag
+from banca.rules import _criar_resultado_anulado, get_banca
+from celery_app import celery_app
+from sqlalchemy.orm import Session
+
+from shared.config import settings
+from shared.models import Redacao, SessionLocal
+
+logger = logging.getLogger(__name__)
+
+
+async def _fluxo_correcao_async(
+    redacao_id: int,
+    correcao_1_json: str | None = None,
+    correcao_2_json: str | None = None,
+    correcao_supervisor_json: str | None = None,
+):
+    from shared.schemas import RedacaoStatusEnum
+
+    db: Session = SessionLocal()
+    redacao = None
+    banca = get_banca("enem")
+    try:
+        redacao = db.query(Redacao).filter(Redacao.id == redacao_id).first()
+        if not redacao:
+            logger.error("Redação com ID %s não encontrada.", redacao_id)
+            return
+
+        logger.info("Iniciando correção da redação ID: %s", redacao_id)
+        redacao.status = RedacaoStatusEnum.PROCESSANDO
+        db.commit()
+
+        # Estágio 0: Check determinístico (0 tokens)
+        motivo_det = banca.verificar_anulacao_deterministica(redacao.texto_redacao)
+        if motivo_det:
+            redacao.resultado_json = _criar_resultado_anulado(motivo_det)
+            redacao.status = RedacaoStatusEnum.CONCLUIDO
+            db.commit()
+            logger.info("Redação ID %s anulada deterministicamente: %s", redacao_id, motivo_det)
+            return
+
+        # Estágio 1: 5 Especialistas (C1..C5) + busca RAG pgvector (em paralelo)
+        especialistas, rag_context = await asyncio.gather(
+            executar_banca_especialistas_async(redacao.texto_redacao, redacao.tema),
+            asyncio.to_thread(buscar_contexto_rag, db, redacao.tema, redacao.texto_redacao),
+        )
+        avaliacao_especialistas = {
+            "competencias": especialistas,
+            "nota_final": sum(c["nota"] for c in especialistas),
+            "id_corretor": "Especialistas C1-C5",
+        }
+
+        # Extrai flags críticas de C2 e C5 para travas determinísticas
+        comp_c2 = next((c for c in especialistas if c["competencia"] == 2), {})
+        comp_c5 = next((c for c in especialistas if c["competencia"] == 5), {})
+        triagem = {
+            "fuga_total_tema": bool(comp_c2.get("fuga_total_tema")),
+            "nao_dissertativo": bool(comp_c2.get("nao_dissertativo")),
+            "violacao_direitos_humanos": bool(comp_c5.get("violacao_direitos_humanos")),
+        }
+
+        # Estágio 2: Reranker / Calibrador Ordinal ENEM com âncoras RAG (1 chamada)
+        reranked = await executar_reranking_enem_async(
+            redacao.texto_redacao, redacao.tema, especialistas, rag_context=rag_context
+        )
+
+        # Estágio 3: Consolidação em 2 corretores (Especialistas C1-C5 + Reranker Pairwise RAG)
+        # Média em múltiplos de 20 conforme espelho oficial do ENEM + calibração ordinal C1-C4
+        resultado_final = banca.consolidar(
+            avaliacao_especialistas,
+            reranked,
+            triagem,
+            calibrar_escala=settings.ENABLE_ORDINAL_CALIBRATION,
+        )
+        resultado_final["fonte_resultado"] = "Banca ENEM (5 Especialistas + Reranker Pairwise RAG)"
+
+        redacao.resultado_json = resultado_final
+        redacao.status = RedacaoStatusEnum.CONCLUIDO
+        db.commit()
+        logger.info("Correção da redação ID: %s finalizada com sucesso.", redacao_id)
+
+    except Exception:
+        db.rollback()
+        logger.exception("Erro fatal na Task ao corrigir redação ID %s", redacao_id)
+        if redacao:
+            redacao.status = RedacaoStatusEnum.ERRO
+            try:
+                db.commit()
+            except Exception:
+                logger.exception("Falha ao persistir status de erro para redação ID %s.", redacao_id)
+    finally:
+        db.close()
 
 
 @celery_app.task(name="correct_essay", bind=True)
 def correct_essay(
     self,
     redacao_id: int,
-    correcao_1_json: str = None,
-    correcao_2_json: str = None,
-    correcao_supervisor_json: str = None,
+    correcao_1_json: str | None = None,
+    correcao_2_json: str | None = None,
+    correcao_supervisor_json: str | None = None,
 ):
-    """
-    Ponto de entrada orquestrado para a tarefa de correção em background.
-    Usa um único Event Loop para evitar erros de 'Loop Closed' com clientes HTTP.
-    """
-    
-    # Função interna assíncrona que contém toda a lógica
-    async def _fluxo_correcao_async():
-        db: Session = SessionLocal()
-        redacao = None
-        try:
-            from shared.schemas import RedacaoStatusEnum
-            
-            # nonlocal para acessar argumentos da func externa (opcional, mas explicito)
-            # Na verdade, como é closure, acessa direto.
-            
-            nonlocal correcao_1_json, correcao_2_json, correcao_supervisor_json
-            
-            # Recarrega JSONs se existirem (para retry)
-            c1 = json.loads(correcao_1_json) if correcao_1_json else None
-            c2 = json.loads(correcao_2_json) if correcao_2_json else None
-            c3 = json.loads(correcao_supervisor_json) if correcao_supervisor_json else None
-
-            redacao = db.query(Redacao).filter(Redacao.id == redacao_id).first()
-            if not redacao:
-                print(f"Erro: Redação com ID {redacao_id} não encontrada.")
-                return
-
-            print(f"Iniciando correção da redação ID: {redacao_id}")
-            redacao.status = RedacaoStatusEnum.PROCESSANDO
-            db.commit()
-
-            # --- Corretores 1 e 2 (Paralelo) ---
-            async def _run_c1():
-                if c1:
-                     print("Pulando Corretor 1 (já existe).")
-                     return c1
-                print("Executando Corretor 1...")
-                return await executar_correcao_completa_async("Corretor 1", redacao.texto_redacao, redacao.tema)
-
-            async def _run_c2():
-                if c2:
-                     print("Pulando Corretor 2 (já existe).")
-                     return c2
-                print("Executando Corretor 2...")
-                return await executar_correcao_completa_async("Corretor 2", redacao.texto_redacao, redacao.tema)
-
-            c1, c2 = await asyncio.gather(_run_c1(), _run_c2())
-
-            # --- Verificação ---
-            if not verificar_discrepancia(c1, c2):
-                resultado_final = calcular_nota_consolidada(c1, c2)
-            else:
-                # --- Supervisor ---
-                if not c3:
-                    print("Discrepância detectada. Executando Supervisor...")
-                    c3 = await executar_correcao_completa_async(
-                        "Corretor Supervisor", redacao.texto_redacao, redacao.tema
-                    )
-                    print("Corretor Supervisor finalizado (async).")
-                else:
-                    print("Pulando Supervisor (já existe).")
-
-                resultado_final = resolver_discrepancia_com_supervisor(c1, c2, c3)
-
-            # Salva
-            redacao.resultado_json = resultado_final
-            redacao.status = RedacaoStatusEnum.CONCLUIDO
-            db.commit()
-            print(f"Correção da redação ID: {redacao_id} finalizada com sucesso.")
-
-        except Exception as e:
-            db.rollback()
-            print(f"Erro fatal na Task: {e}")
-            if redacao:
-                redacao.status = RedacaoStatusEnum.ERRO
-                redacao.message = str(e)
-                try:
-                    db.commit()
-                except:
-                    pass
-        finally:
-            db.close()
-
-    # Executa tudo em UM único loop
-    # Isso garante que o httpx tenha tempo de abrir e fechar conexões dentro do mesmo loop
-    asyncio.run(_fluxo_correcao_async())
-
-
+    """Ponto de entrada orquestrado para a tarefa de correção em background."""
+    asyncio.run(
+        _fluxo_correcao_async(
+            redacao_id,
+            correcao_1_json,
+            correcao_2_json,
+            correcao_supervisor_json,
+        )
+    )

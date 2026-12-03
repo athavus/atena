@@ -87,7 +87,7 @@ export default function HistoryScreen() {
               await api.deletarRedacao(id);
               // Atualiza o estado localmente sem refazer fetch
               setRedacoes(prev => prev.filter(r => r.id !== id));
-            } catch (error) {
+            } catch {
               Alert.alert("Erro", "Não foi possível excluir a redação.");
             }
           }

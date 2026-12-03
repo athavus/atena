@@ -1,9 +1,8 @@
 import { Ionicons } from "@expo/vector-icons";
-import { useRouter } from "expo-router";
+import { useRouter, useFocusEffect } from "expo-router";
 import { Image, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { Colors } from "../constants/Colors";
 import { useState, useCallback } from "react";
-import { useFocusEffect } from "expo-router";
 import { storage, Config } from "../utils/config";
 
 export default function Header() {

@@ -1,10 +1,12 @@
-from pydantic_settings import BaseSettings
-from typing import Optional
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
 
 class Settings(BaseSettings):
     # App
     PROJECT_NAME: str = "API de Correção de Redação ENEM"
     VERSION: str = "1.0.0"
+    ALLOWED_ORIGINS: str = "*"
     
     # Auth
     SECRET_KEY: str
@@ -19,16 +21,29 @@ class Settings(BaseSettings):
 
     # Worker / Celery
     CELERY_BROKER_URL: str
-    CELERY_RESULT_BACKEND: Optional[str] = None
+    CELERY_RESULT_BACKEND: str | None = None
     
-    # LLM Keys
-    GOOGLE_API_KEY: Optional[str] = None
-    PPLX_API_KEY: Optional[str] = None
-    LLM_PROVIDER: str = "gemini"
+    # LLM Keys & Routing
+    GOOGLE_API_KEY: str | None = None
+    GROQ_API_KEY: str | None = None
+    MISTRAL_API_KEY: str | None = None
+    OPENROUTER_API_KEY: str | None = None
+    OPENAI_API_KEY: str | None = None
+    PPLX_API_KEY: str | None = None
+    LLM_PROVIDER: str = "google"
     LLM_MODEL: str = "gemini-2.0-flash"
+    LLM_RERANKER_MODEL: str | None = None
+    ENABLE_ORDINAL_CALIBRATION: bool = True
+    GROQ_MODEL: str = "llama-3.3-70b-versatile"
+    MISTRAL_MODEL: str = "mistral-medium-latest"
+    OPENROUTER_MODEL: str = "meta-llama/llama-3.3-70b-instruct:free"
+    OPENAI_MODEL: str = "gpt-4o-mini"
+    PPLX_MODEL: str = "sonar"
+    LLM_FALLBACK_ORDER: str = "google,groq,mistral,openrouter,openai,perplexity"
+    CIRCUIT_BREAKER_THRESHOLD: int = 3
+    CIRCUIT_BREAKER_RECOVERY_SEC: int = 60
+    LLM_MAX_CONCURRENCY: int = 2
 
-    class Config:
-        case_sensitive = True
-        env_file = ".env"
+    model_config = SettingsConfigDict(case_sensitive=True, env_file=".env")
 
 settings = Settings()

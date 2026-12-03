@@ -1,23 +1,27 @@
+import asyncio
 import logging
-import base64
-from typing import Dict, Any
-from google.generativeai import GenerativeModel
-import google.generativeai as genai
+
+from google import genai
+from google.genai import types
+
 from shared.config import settings
 
 logger = logging.getLogger(__name__)
 
-# Configura o SDK do Google para Vision (mais direto que Langchain para arquivos brutos)
-genai.configure(api_key=settings.GOOGLE_API_KEY)
 
-async def extrair_texto_da_imagem_async(image_bytes: bytes) -> str:
+async def extrair_texto_da_imagem_async(
+    image_bytes: bytes,
+    mime_type: str = "image/jpeg",
+) -> str:
     """
-    Usa o modelo multimodal do Gemini para transcrever uma imagem de redação.
+    Usa o modelo multimodal do Gemini via SDK oficial google-genai para transcrever uma imagem de redação.
     """
+    if not settings.GOOGLE_API_KEY:
+        raise RuntimeError("GOOGLE_API_KEY não configurada para OCR.")
+
     try:
-        # Usamos o modelo Flash para velocidade e visão
-        model = genai.GenerativeModel(model_name="gemini-2.0-flash")
-        
+        client = genai.Client(api_key=settings.GOOGLE_API_KEY)
+
         prompt = (
             "Você é um especialista em transcrição de manuscritos. "
             "Sua tarefa é transcrever fielmente esta redação para texto digital. "
@@ -29,25 +33,28 @@ async def extrair_texto_da_imagem_async(image_bytes: bytes) -> str:
             "5. Se a imagem não for uma redação ou estiver em branco, retorne apenas: [ERRO: IMAGEM INVÁLIDA]"
         )
 
-        # Prepara o conteúdo da imagem
-        contents = [
-            prompt,
-            {
-                "mime_type": "image/jpeg",
-                "data": image_bytes
-            }
-        ]
+        part = types.Part.from_bytes(data=image_bytes, mime_type=mime_type)
 
-        logger.info("Enviando imagem para transcrição via Gemini Vision...")
-        response = model.generate_content(contents)
-        
-        texto_extraido = response.text.strip()
-        
-        if "[ERRO: IMAGEM INVÁLIDA]" in texto_extraido:
+        logger.info("Enviando imagem para transcrição via Gemini Vision (%s)...", mime_type)
+        response = await asyncio.wait_for(
+            asyncio.to_thread(
+                client.models.generate_content,
+                model=settings.LLM_MODEL,
+                contents=[prompt, part],
+            ),
+            timeout=45.0,
+        )
+
+        texto_extraido = (response.text or "").strip()
+
+        if not texto_extraido or "[ERRO: IMAGEM INVÁLIDA]" in texto_extraido:
             raise ValueError("A imagem enviada não parece ser uma redação válida.")
-            
+
         return texto_extraido
 
+    except TimeoutError:
+        logger.error("Timeout na extração OCR após 45.0s.")
+        raise
     except Exception as e:
-        logger.error(f"Erro na extração OCR: {e}")
-        raise e
+        logger.error("Erro na extração OCR: %s", e)
+        raise

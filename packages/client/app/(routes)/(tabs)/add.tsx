@@ -1,4 +1,5 @@
 import { Ionicons } from "@expo/vector-icons";
+// [OCR DESATIVADO] import * as ImagePicker from "expo-image-picker";
 import { useRouter } from "expo-router";
 import { useState, useEffect } from "react";
 import {
@@ -12,7 +13,6 @@ import {
   TouchableOpacity,
   View,
   ActivityIndicator,
-  Modal,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Header from "../../../components/Header";
@@ -26,79 +26,247 @@ const MAX_TITULO_LENGTH = 200;
 const MIN_TEXTO_LENGTH = 300;
 const MAX_TEXTO_LENGTH = 5000;
 
+function validateEssayInput(titulo: string, texto: string): string | null {
+  if (
+    titulo.length < MIN_TITULO_LENGTH ||
+    titulo.length > MAX_TITULO_LENGTH
+  ) {
+    return `O título deve ter entre ${MIN_TITULO_LENGTH} e ${MAX_TITULO_LENGTH} caracteres.`;
+  }
+  if (texto.length < MIN_TEXTO_LENGTH || texto.length > MAX_TEXTO_LENGTH) {
+    return `A redação deve ter entre ${MIN_TEXTO_LENGTH} e ${MAX_TEXTO_LENGTH} caracteres.`;
+  }
+  return null;
+}
+
+function isEssayValid(titulo: string, texto: string): boolean {
+  return (
+    titulo.length >= MIN_TITULO_LENGTH &&
+    titulo.length <= MAX_TITULO_LENGTH &&
+    texto.length >= MIN_TEXTO_LENGTH &&
+    texto.length <= MAX_TEXTO_LENGTH
+  );
+}
+
+function isInvalidLength(length: number, minLength: number): boolean {
+  return length > 0 && length < minLength;
+}
+
+function getHelperMessage(textoLength: number, tituloLength: number): string {
+  if (textoLength < MIN_TEXTO_LENGTH) {
+    return "Sua redação precisa ter pelo menos 300 caracteres para ser enviada.";
+  }
+  if (tituloLength < MIN_TITULO_LENGTH) {
+    return "O título é muito curto.";
+  }
+  return "";
+}
+
+function getErrorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback;
+}
+
+/* [OCR DESATIVADO - feature não entrará nesta release]
+async function pickEssayImageUri(
+  source: "camera" | "gallery",
+): Promise<string | null> {
+  const isCamera = source === "camera";
+  const permission = isCamera
+    ? await ImagePicker.requestCameraPermissionsAsync()
+    : await ImagePicker.requestMediaLibraryPermissionsAsync();
+
+  if (permission.status !== "granted") {
+    Alert.alert(
+      "Permissão necessária",
+      isCamera
+        ? "Precisamos de acesso à sua câmera para tirar uma foto da redação."
+        : "Precisamos de acesso à sua galeria para escolher uma foto da redação.",
+    );
+    return null;
+  }
+
+  const options: ImagePicker.ImagePickerOptions = {
+    mediaTypes: ["images"],
+    quality: 0.8,
+  };
+  const result = isCamera
+    ? await ImagePicker.launchCameraAsync(options)
+    : await ImagePicker.launchImageLibraryAsync(options);
+
+  if (result.canceled || !result.assets?.[0]?.uri) {
+    return null;
+  }
+  return result.assets[0].uri;
+}
+
+function applyExtractedText(
+  extractedText: string,
+  currentText: string,
+  onUpdateText: (value: string) => void,
+) {
+  const cleaned = extractedText.trim();
+  if (!cleaned) {
+    Alert.alert("Aviso", "Nenhum texto legível foi encontrado na imagem.");
+    return;
+  }
+
+  if (!currentText.trim()) {
+    onUpdateText(cleaned);
+    return;
+  }
+
+  Alert.alert(
+    "Substituir texto?",
+    "Já existe texto no campo da redação. Deseja substituir pelo texto escaneado ou anexar ao final?",
+    [
+      { text: "Cancelar", style: "cancel" },
+      {
+        text: "Anexar",
+        onPress: () => onUpdateText(`${currentText.trimEnd()}\n\n${cleaned}`),
+      },
+      {
+        text: "Substituir",
+        style: "destructive",
+        onPress: () => onUpdateText(cleaned),
+      },
+    ],
+  );
+}
+
+function promptScanEssaySource(
+  onSelectSource: (source: "camera" | "gallery") => void,
+) {
+  Alert.alert(
+    "Escanear Redação",
+    "Escolha como deseja enviar a foto da sua redação manuscrita:",
+    [
+      { text: "Tirar Foto", onPress: () => onSelectSource("camera") },
+      { text: "Escolher da Galeria", onPress: () => onSelectSource("gallery") },
+      { text: "Cancelar", style: "cancel" },
+    ],
+  );
+}
+
+function renderScanButtonContent(isExtracting: boolean) {
+  if (isExtracting) {
+    return (
+      <>
+        <ActivityIndicator size="small" color={Colors.primary} />
+        <Text style={styles.scanButtonText}>Lendo...</Text>
+      </>
+    );
+  }
+  return (
+    <>
+      <Ionicons name="camera-outline" size={14} color={Colors.primary} />
+      <Text style={styles.scanButtonText}>Escanear foto</Text>
+    </>
+  );
+}
+*/
+
+async function saveEssayDraft(titulo: string, texto: string): Promise<void> {
+  if (!titulo && !texto) return;
+  try {
+    await AsyncStorage.setItem(
+      "atena_draft",
+      JSON.stringify({ titulo, texto }),
+    );
+  } catch {}
+}
+
+async function promptRestoreDraft(
+  onRestore: (titulo: string, texto: string) => void,
+): Promise<void> {
+  try {
+    const draft = await AsyncStorage.getItem("atena_draft");
+    if (!draft) return;
+
+    const { titulo: dTitulo, texto: dTexto } = JSON.parse(draft);
+    if (!dTitulo && !dTexto) return;
+
+    Alert.alert(
+      "Restaurar Rascunho",
+      "Você tem um rascunho salvo. Deseja restaurá-lo?",
+      [
+        {
+          text: "Descartar",
+          style: "destructive",
+          onPress: () => AsyncStorage.removeItem("atena_draft"),
+        },
+        {
+          text: "Restaurar",
+          onPress: () => onRestore(dTitulo, dTexto),
+        },
+      ],
+    );
+  } catch {}
+}
+
+function renderTextoFooter(textoLength: number, isTextoInvalido: boolean) {
+  if (isTextoInvalido) {
+    return (
+      <Text style={styles.errorText}>
+        Mínimo de {MIN_TEXTO_LENGTH} caracteres necessários
+      </Text>
+    );
+  }
+  return <Text style={styles.charCount}>{textoLength} caracteres</Text>;
+}
+
+function renderSubmitContent(isLoading: boolean, podeEnviar: boolean) {
+  if (isLoading) {
+    return (
+      <>
+        <ActivityIndicator size="small" color={Colors.background} />
+        <Text style={styles.submitButtonText}>Enviando...</Text>
+      </>
+    );
+  }
+  return (
+    <>
+      <Ionicons
+        name="send"
+        size={20}
+        color={podeEnviar ? Colors.background : Colors.textSecondary}
+      />
+      <Text
+        style={[
+          styles.submitButtonText,
+          !podeEnviar && styles.submitButtonTextDisabled,
+        ]}
+      >
+        Enviar para Correção
+      </Text>
+    </>
+  );
+}
+
 export default function AddScreen() {
   const router = useRouter();
   const [titulo, setTitulo] = useState("");
   const [texto, setTexto] = useState("");
   const [isLoading, setIsLoading] = useState(false);
+  // [OCR DESATIVADO] const [isExtracting, setIsExtracting] = useState(false);
 
   // Auto-save Draft
   useEffect(() => {
-    if (titulo || texto) {
-      const saveDraft = async () => {
-        try {
-          await AsyncStorage.setItem(
-            "atena_draft",
-            JSON.stringify({ titulo, texto }),
-          );
-        } catch (e) {}
-      };
-      saveDraft();
-    }
+    saveEssayDraft(titulo, texto);
   }, [titulo, texto]);
 
   // Restore Draft on Mount
   useEffect(() => {
-    const checkDraft = async () => {
-      try {
-        const draft = await AsyncStorage.getItem("atena_draft");
-        if (draft) {
-          const { titulo: dTitulo, texto: dTexto } = JSON.parse(draft);
-          // Só oferece se estiver vazio
-          if (!titulo && !texto && (dTitulo || dTexto)) {
-            Alert.alert(
-              "Restaurar Rascunho",
-              "Você tem um rascunho salvo. Deseja restaurá-lo?",
-              [
-                {
-                  text: "Descartar",
-                  style: "destructive",
-                  onPress: () => AsyncStorage.removeItem("atena_draft"),
-                },
-                {
-                  text: "Restaurar",
-                  onPress: () => {
-                    setTitulo(dTitulo);
-                    setTexto(dTexto);
-                  },
-                },
-              ],
-            );
-          }
-        }
-      } catch (e) {}
-    };
-    checkDraft();
+    promptRestoreDraft((dTitulo, dTexto) => {
+      setTitulo(dTitulo);
+      setTexto(dTexto);
+    });
   }, []);
 
   const handleSubmit = async () => {
     // Validação extra por segurança
-    if (
-      titulo.length < MIN_TITULO_LENGTH ||
-      titulo.length > MAX_TITULO_LENGTH
-    ) {
-      Alert.alert(
-        "Erro",
-        `O título deve ter entre ${MIN_TITULO_LENGTH} e ${MAX_TITULO_LENGTH} caracteres.`,
-      );
-      return;
-    }
-
-    if (texto.length < MIN_TEXTO_LENGTH || texto.length > MAX_TEXTO_LENGTH) {
-      Alert.alert(
-        "Erro",
-        `A redação deve ter entre ${MIN_TEXTO_LENGTH} e ${MAX_TEXTO_LENGTH} caracteres.`,
-      );
+    const validationError = validateEssayInput(titulo, texto);
+    if (validationError) {
+      Alert.alert("Erro", validationError);
       return;
     }
 
@@ -125,21 +293,44 @@ export default function AddScreen() {
       setTexto("");
       await AsyncStorage.removeItem("atena_draft");
     } catch (error) {
-      const errorMessage =
-        error instanceof Error
-          ? error.message
-          : "Erro ao enviar redação. Tente novamente.";
-      Alert.alert("Erro", errorMessage);
+      Alert.alert(
+        "Erro",
+        getErrorMessage(error, "Erro ao enviar redação. Tente novamente."),
+      );
     } finally {
       setIsLoading(false);
     }
   };
 
-  const podeEnviar =
-    titulo.length >= MIN_TITULO_LENGTH &&
-    titulo.length <= MAX_TITULO_LENGTH &&
-    texto.length >= MIN_TEXTO_LENGTH &&
-    texto.length <= MAX_TEXTO_LENGTH;
+  /* [OCR DESATIVADO - feature não entrará nesta release]
+  const handleExtractFromSource = async (source: "camera" | "gallery") => {
+    try {
+      const uri = await pickEssayImageUri(source);
+      if (!uri) return;
+
+      setIsExtracting(true);
+      const response = await api.extractTextFromImage(uri);
+      applyExtractedText(response.texto, texto, setTexto);
+    } catch (error) {
+      Alert.alert(
+        "Erro",
+        getErrorMessage(error, "Não foi possível transcrever a imagem."),
+      );
+    } finally {
+      setIsExtracting(false);
+    }
+  };
+
+  const handleScanPress = () => {
+    promptScanEssaySource(handleExtractFromSource);
+  };
+  */
+
+  const podeEnviar = isEssayValid(titulo, texto);
+  const isTituloInvalido = isInvalidLength(titulo.length, MIN_TITULO_LENGTH);
+  const isTextoInvalido = isInvalidLength(texto.length, MIN_TEXTO_LENGTH);
+  const isSubmitDisabled = !podeEnviar || isLoading;
+  const showHelperText = !podeEnviar && !isLoading;
 
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
@@ -148,7 +339,7 @@ export default function AddScreen() {
       <KeyboardAvoidingView
         style={styles.keyboardView}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
+        keyboardVerticalOffset={0}
       >
         <ScrollView
           style={styles.scrollView}
@@ -166,28 +357,21 @@ export default function AddScreen() {
                 <Text
                   style={[
                     styles.countBadge,
-                    titulo.length > 0 &&
-                      titulo.length < MIN_TITULO_LENGTH &&
-                      styles.countBadgeError,
+                    isTituloInvalido && styles.countBadgeError,
                   ]}
                 >
                   {titulo.length}/{MAX_TITULO_LENGTH}
                 </Text>
               </View>
               <TextInput
-                style={[
-                  styles.titleInput,
-                  titulo.length > 0 &&
-                    titulo.length < MIN_TITULO_LENGTH &&
-                    styles.inputError,
-                ]}
+                style={[styles.titleInput, isTituloInvalido && styles.inputError]}
                 placeholder="Digite o título da sua redação..."
                 placeholderTextColor={Colors.textSecondary}
                 value={titulo}
                 onChangeText={setTitulo}
                 maxLength={MAX_TITULO_LENGTH}
               />
-              {titulo.length > 0 && titulo.length < MIN_TITULO_LENGTH && (
+              {isTituloInvalido && (
                 <Text style={styles.errorText}>
                   Mínimo de {MIN_TITULO_LENGTH} caracteres
                 </Text>
@@ -199,42 +383,45 @@ export default function AddScreen() {
               <View style={styles.textInputContainer}>
                 <View style={styles.sectionHeader}>
                   <Text style={styles.sectionTitle}>Texto da Redação</Text>
-                  <Text
-                    style={[
-                      styles.countBadge,
-                      texto.length > 0 &&
-                        texto.length < MIN_TEXTO_LENGTH &&
-                        styles.countBadgeError,
-                    ]}
-                  >
-                    {texto.length}/{MAX_TEXTO_LENGTH}
-                  </Text>
+                  <View style={styles.headerActions}>
+                    {/* [OCR DESATIVADO - feature não entrará nesta release]
+                    <TouchableOpacity
+                      style={[
+                        styles.scanButton,
+                        isExtracting && styles.scanButtonDisabled,
+                      ]}
+                      onPress={handleScanPress}
+                      disabled={isExtracting || isLoading}
+                      activeOpacity={0.7}
+                      accessibilityLabel="Escanear foto da redação"
+                      accessibilityRole="button"
+                    >
+                      {renderScanButtonContent(isExtracting)}
+                    </TouchableOpacity>
+                    */}
+                    <Text
+                      style={[
+                        styles.countBadge,
+                        isTextoInvalido && styles.countBadgeError,
+                      ]}
+                    >
+                      {texto.length}/{MAX_TEXTO_LENGTH}
+                    </Text>
+                  </View>
                 </View>
                 <TextInput
-                  style={[
-                    styles.textInput,
-                    texto.length > 0 &&
-                      texto.length < MIN_TEXTO_LENGTH &&
-                      styles.inputError,
-                  ]}
+                  style={[styles.textInput, isTextoInvalido && styles.inputError]}
                   placeholder="Digite ou cole o texto da sua redação aqui (mínimo 300 caracteres)..."
                   placeholderTextColor={Colors.textSecondary}
                   multiline
+                  // [OCR DESATIVADO] editable={!isExtracting}
                   value={texto}
                   onChangeText={setTexto}
                   textAlignVertical="top"
                   maxLength={MAX_TEXTO_LENGTH}
                 />
                 <View style={styles.inputFooter}>
-                  {texto.length > 0 && texto.length < MIN_TEXTO_LENGTH ? (
-                    <Text style={styles.errorText}>
-                      Mínimo de {MIN_TEXTO_LENGTH} caracteres necessários
-                    </Text>
-                  ) : (
-                    <Text style={styles.charCount}>
-                      {texto.length} caracteres
-                    </Text>
-                  )}
+                  {renderTextoFooter(texto.length, isTextoInvalido)}
                 </View>
               </View>
             </View>
@@ -243,45 +430,18 @@ export default function AddScreen() {
             <TouchableOpacity
               style={[
                 styles.submitButton,
-                (!podeEnviar || isLoading) && styles.submitButtonDisabled,
+                isSubmitDisabled && styles.submitButtonDisabled,
               ]}
               onPress={handleSubmit}
-              disabled={!podeEnviar || isLoading}
+              disabled={isSubmitDisabled}
               activeOpacity={0.8}
             >
-              {isLoading ? (
-                <>
-                  <ActivityIndicator size="small" color={Colors.background} />
-                  <Text style={styles.submitButtonText}>Enviando...</Text>
-                </>
-              ) : (
-                <>
-                  <Ionicons
-                    name="send"
-                    size={20}
-                    color={
-                      podeEnviar ? Colors.background : Colors.textSecondary
-                    }
-                  />
-                  <Text
-                    style={[
-                      styles.submitButtonText,
-                      !podeEnviar && styles.submitButtonTextDisabled,
-                    ]}
-                  >
-                    Enviar para Correção
-                  </Text>
-                </>
-              )}
+              {renderSubmitContent(isLoading, podeEnviar)}
             </TouchableOpacity>
 
-            {!podeEnviar && !isLoading && (
+            {showHelperText && (
               <Text style={styles.helperText}>
-                {texto.length < MIN_TEXTO_LENGTH
-                  ? "Sua redação precisa ter pelo menos 300 caracteres para ser enviada."
-                  : titulo.length < MIN_TITULO_LENGTH
-                    ? "O título é muito curto."
-                    : ""}
+                {getHelperMessage(texto.length, titulo.length)}
               </Text>
             )}
           </View>
@@ -362,7 +522,33 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
+    flexWrap: "wrap",
+    gap: 8,
     marginBottom: 10,
+  },
+  headerActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  scanButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    backgroundColor: Colors.cardBackground,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: Colors.border,
+  },
+  scanButtonDisabled: {
+    opacity: 0.6,
+  },
+  scanButtonText: {
+    color: Colors.primary,
+    fontSize: 11,
+    fontWeight: "600",
   },
   countBadge: {
     backgroundColor: Colors.cardBackground,

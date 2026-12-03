@@ -1,21 +1,42 @@
-from fastapi import APIRouter, Depends, HTTPException, status, Response, File, UploadFile
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from sqlalchemy.orm import Session
 from datetime import timedelta
-from typing import Optional
+from typing import Annotated
 
-from shared import models, schemas
-from backend.core.database import get_db
-from backend.core.security import get_password_hash, verify_password, create_access_token, ACCESS_TOKEN_EXPIRE_MINUTES, SECRET_KEY, ALGORITHM
+from fastapi import (
+    APIRouter,
+    Depends,
+    File,
+    HTTPException,
+    Response,
+    UploadFile,
+    status,
+)
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from jose import JWTError, jwt
-from shared.config import settings
+from sqlalchemy.orm import Session
+
+from backend.core.database import get_db
+from backend.core.security import (
+    ACCESS_TOKEN_EXPIRE_MINUTES,
+    ALGORITHM,
+    SECRET_KEY,
+    create_access_token,
+    get_password_hash,
+    verify_password,
+)
+from shared import models, schemas
 
 router = APIRouter(tags=["Auth"])
+
+ALLOWED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+MAX_UPLOAD_BYTES = 5 * 1024 * 1024
 
 # --- DEPENDENCIES ---
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
-def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
+def get_current_user(
+    token: Annotated[str, Depends(oauth2_scheme)],
+    db: Annotated[Session, Depends(get_db)],
+):
     credentials_exception = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Could not validate credentials",
@@ -35,10 +56,13 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
         raise credentials_exception
     return user
 
+DbSession = Annotated[Session, Depends(get_db)]
+CurrentUser = Annotated[models.User, Depends(get_current_user)]
+
 # --- ENDPOINTS ---
 
 @router.post("/register", response_model=schemas.User)
-def register(user: schemas.UserCreate, db: Session = Depends(get_db)):
+def register(user: schemas.UserCreate, db: DbSession):
     db_user = db.query(models.User).filter(models.User.email == user.email).first()
     if db_user:
         raise HTTPException(status_code=400, detail="Email already registered")
@@ -56,7 +80,10 @@ def register(user: schemas.UserCreate, db: Session = Depends(get_db)):
 
 
 @router.post("/token", response_model=schemas.Token)
-def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login_for_access_token(
+    form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
+    db: DbSession,
+):
     user = db.query(models.User).filter(models.User.email == form_data.username).first()
     if not user or not verify_password(form_data.password, user.hashed_password):
         raise HTTPException(
@@ -72,15 +99,15 @@ def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends(), db:
 
 
 @router.get("/me", response_model=schemas.User)
-def read_users_me(current_user: models.User = Depends(get_current_user)):
+def read_users_me(current_user: CurrentUser):
     return current_user
 
 
 @router.patch("/profile", response_model=schemas.User)
 def update_profile(
     profile_data: schemas.ProfileUpdate,
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    db: DbSession,
+    current_user: CurrentUser,
 ):
     if profile_data.name is not None:
         current_user.name = profile_data.name
@@ -92,24 +119,35 @@ def update_profile(
 
 @router.post("/profile/photo")
 async def upload_profile_photo(
-    file: UploadFile = File(...),
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    file: Annotated[UploadFile, File(...)],
+    db: DbSession,
+    current_user: CurrentUser,
 ):
-    # Lê o conteúdo do arquivo
-    content = await file.read()
-    
+    if file.content_type not in ALLOWED_IMAGE_TYPES:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Formato de imagem inválido. Utilize JPEG, PNG ou WEBP.",
+        )
+
+    # Lê no máximo MAX_UPLOAD_BYTES + 1 para evitar consumo excessivo de memória
+    content = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail="Arquivo excede o limite máximo de 5 MB.",
+        )
+
     # Atualiza o usuário
     current_user.profile_pic = content
     db.commit()
-    
+
     return {"message": "Foto de perfil atualizada com sucesso"}
 
 
 @router.delete("/profile/photo")
 async def delete_profile_photo(
-    db: Session = Depends(get_db),
-    current_user: models.User = Depends(get_current_user)
+    db: DbSession,
+    current_user: CurrentUser,
 ):
     current_user.profile_pic = None
     db.commit()
@@ -117,7 +155,7 @@ async def delete_profile_photo(
 
 
 @router.get("/profile/photo/{user_id}")
-async def get_profile_photo(user_id: int, db: Session = Depends(get_db)):
+async def get_profile_photo(user_id: int, db: DbSession):
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not user or not user.profile_pic:
         # Se não houver foto, podemos retornar um 404 ou um placeholder

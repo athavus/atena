@@ -1,11 +1,12 @@
+import os
+import sys
+from unittest.mock import MagicMock
+
 import pytest
+from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
-from fastapi.testclient import TestClient
-from unittest.mock import MagicMock
-import sys
-import os
 
 # Adiciona o diretório raiz (/app) ao sys.path para importações funcionarem como 'backend.main'
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
@@ -13,10 +14,10 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 if "/app" not in sys.path:
     sys.path.append("/app")
 
-from backend.main import app
-from backend.core.database import get_db
-from shared.models import Base
 from backend.celery_app import celery_app
+from backend.core.database import get_db
+from backend.main import app
+from shared.models import Base
 
 # SQLite em memória para testes
 SQLALCHEMY_DATABASE_URL = "sqlite:///:memory:"
@@ -47,10 +48,7 @@ def client(db_session):
     Cliente de teste com override de dependência de banco.
     """
     def override_get_db():
-        try:
-            yield db_session
-        finally:
-            pass
+        yield db_session
     
     app.dependency_overrides[get_db] = override_get_db
     with TestClient(app) as c:

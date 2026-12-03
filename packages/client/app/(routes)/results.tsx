@@ -144,6 +144,7 @@ export default function ResultsScreen() {
         clearInterval(pollingIntervalRef.current);
       }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- polling deve reiniciar apenas quando redacaoId mudar
   }, [params.redacaoId]);
 
   const toggleExpanded = (id: number) => {
@@ -178,10 +179,6 @@ export default function ResultsScreen() {
 
   const getNotaColor = (nota: number) => {
     return "#FFFFFF";
-  };
-
-  const getNotaBackground = (nota: number) => {
-    return "rgba(255, 255, 255, 0.05)"; // Neutro para todos
   };
 
   const getNotaBorder = (nota: number) => {
@@ -346,8 +343,8 @@ export default function ResultsScreen() {
                           <Text style={styles.melhoriasTitle}>
                             Pontos específicos:
                           </Text>
-                          {competencia.melhorias.map((melhoria, index) => (
-                            <View key={index} style={styles.melhoriaItem}>
+                          {competencia.melhorias.map((melhoria) => (
+                            <View key={melhoria} style={styles.melhoriaItem}>
                               <Ionicons name="alert-circle" size={16} color="#FFFFFF" />
                               <Text style={styles.melhoriaText}>
                                 {melhoria.replace(/^[-\s]+/, "")}
@@ -368,8 +365,8 @@ export default function ResultsScreen() {
             <View style={styles.resumoSection}>
               <Text style={styles.resumoTitle}>Resumo Geral</Text>
               {redacao?.resultado_json?.competencias ? (
-                redacao.resultado_json.competencias.map((comp, index) => (
-                  <View key={index} style={styles.resumoBlock}>
+                redacao.resultado_json.competencias.map((comp) => (
+                  <View key={comp.competencia} style={styles.resumoBlock}>
                     <Text style={styles.resumoBlockTitle}>
                       Competência {comp.competencia}
                     </Text>

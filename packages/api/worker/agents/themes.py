@@ -1,19 +1,20 @@
-import asyncio
-import json
 import logging
-from typing import Dict, Any, List
+from typing import Any
+
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.output_parsers import JsonOutputParser
 from pydantic import BaseModel, Field
 
-from .core import get_llm_client
-from google.api_core.exceptions import ResourceExhausted
+from .providers import llm_router
 
 logger = logging.getLogger(__name__)
 
+
 class SugestaoTema(BaseModel):
     tema: str = Field(description="Um tema inédito no formato ENEM (problema social brasileiro).")
-    textos_motivadores: List[str] = Field(description="Uma lista de 3 a 4 parágrafos curtos com fatos, dados ou reflexões sobre o tema.")
+    textos_motivadores: list[str] = Field(
+        description="Uma lista de 3 a 4 parágrafos curtos com fatos, dados ou reflexões sobre o tema."
+    )
+
 
 PROMPT_SUGESTAO_TEMA = ChatPromptTemplate.from_template("""
 Você é um especialista em criação de propostas de redação no estilo ENEM.
@@ -33,31 +34,17 @@ Sua tarefa é gerar um tema inédito e relevante focado em desafios da sociedade
 Retorne estritamente um JSON com:
 - "tema": string.
 - "textos_motivadores": lista de strings.
-
-{format_instructions}
 """)
 
-async def gerar_sugestao_tema_async() -> Dict[str, Any]:
-    """
-    Gera um tema e textos motivadores usando o LLM configurado.
-    """
-    # Usamos uma temperatura um pouco mais alta (0.7) para criatividade no tema
-    llm = get_llm_client(temperature=0.8, json_mode=True)
-    parser = JsonOutputParser(pydantic_object=SugestaoTema)
-    
-    chain = PROMPT_SUGESTAO_TEMA | llm | parser
 
-    while True:
-        try:
-            resultado = await chain.ainvoke({
-                "format_instructions": parser.get_format_instructions(),
-            })
-            return resultado
-
-        except ResourceExhausted:
-            logger.warning("Rate limit ao sugerir tema. Aguardando...")
-            await asyncio.sleep(10)
-            continue
-        except Exception as e:
-            logger.error(f"Erro ao gerar sugestão de tema: {e}")
-            raise e
+async def gerar_sugestao_tema_async() -> dict[str, Any]:
+    """
+    Gera um tema e textos motivadores usando o roteador resiliente de LLMs.
+    """
+    resultado = await llm_router.ainvoke_structured(
+        PROMPT_SUGESTAO_TEMA,
+        SugestaoTema,
+        {},
+        temperature=0.8,
+    )
+    return resultado.model_dump()

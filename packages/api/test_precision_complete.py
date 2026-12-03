@@ -4,9 +4,9 @@ Teste Completo de Precisão - Corretor ENEM IA
 Envia 6 redações (todas as faixas de nota) e coleta resultados.
 """
 
-import requests
-import json
 import time
+
+import requests
 
 # Token JWT gerado anteriormente (assumindo que ainda é válido, senão gerar novo)
 TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0ZV9maW5hbEBleGVtcGxvLmNvbSIsImV4cCI6MTc2OTMxMDQ4Nn0.wC5Hfx_UR5VoOBqB_F-pVQ9eZSaWXzfdxGKAZHd9vG8"
@@ -60,7 +60,7 @@ def enviar_redacao(redacao):
     try:
         resp = requests.post(BASE_URL, headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}, json=payload)
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
         return {"id": None, "error": str(e)}
 
 def consultar_resultado(redacao_id):
@@ -68,15 +68,10 @@ def consultar_resultado(redacao_id):
     try:
         resp = requests.get(f"{BASE_URL}{redacao_id}", headers={"Authorization": f"Bearer {TOKEN}"})
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
         return {"status": "ERRO", "error": str(e)}
 
-def main():
-    print("="*80)
-    print(f"TESTE COMPLETO DE PRECISÃO - {len(REDACOES)} REDAÇÕES")
-    print("="*80)
-    
-    # Enviar redações
+def enviar_lote():
     print("\n[FASE 1] Enviando redações...")
     ids = []
     for i, red in enumerate(REDACOES, 1):
@@ -89,6 +84,69 @@ def main():
         else:
             print(f"✗ Erro: {result}")
         time.sleep(1) # Pequeno delay para não sobrecarregar
+    return ids
+
+def _classificar_status(diff):
+    if abs(diff) <= 20:
+        return "[OK+]"
+    if abs(diff) <= 40:
+        return "[OK]"
+    return "[WARN]"
+
+def processar_resultado(rid, nota_oficial, nome):
+    data = consultar_resultado(rid)
+    if data.get('status') != 'CONCLUIDO':
+        status_atual = data.get('status', 'ERRO')
+        if status_atual in ('PENDENTE', 'PROCESSANDO'):
+            print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {'...':<7} | {'-':<5} | Still {status_atual}")
+        else:
+            print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {'FALHA':<7} | {'-':<5} | {status_atual}")
+        return None
+
+    res_json = data.get('resultado_json')
+    if not res_json:
+        print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {'ERRO':<7} | {'-':<5} | JSON ausente")
+        return None
+
+    nota_ia = res_json.get('nota_final', 0)
+    diff = nota_ia - nota_oficial
+    num_corretores = len(res_json.get('detalhes', []))
+    info_banca = f"({num_corretores} corr)"
+    status = _classificar_status(diff)
+    print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {nota_ia:<7} | {diff:+5d} | {status} {info_banca}")
+    return (nota_oficial, nota_ia, diff)
+
+def exibir_estatisticas(resultados):
+    if not resultados:
+        return
+
+    print("\n" + "="*80)
+    print("ESTATÍSTICAS FINAIS")
+    print("="*80)
+    diffs = [abs(r[2]) for r in resultados]
+    ideal = sum(1 for d in diffs if d <= 20)
+    aceitavel = sum(1 for d in diffs if d <= 40)
+
+    print(f"Total Analisado: {len(diffs)}")
+    print(f"Desvio Médio Absoluto: {sum(diffs)/len(diffs):.1f} pontos")
+    print(f"Meta Ideal (±20): {ideal}/{len(diffs)} ({ideal/len(diffs)*100:.0f}%)")
+    print(f"Meta Aceitável (±40): {aceitavel}/{len(diffs)} ({aceitavel/len(diffs)*100:.0f}%)")
+
+    # Verificar se as notas baixas ainda são o problema
+    print("\nAnálise por Faixa:")
+    for off, ia, df in resultados:
+        flag = "[WARN]" if abs(df) > 40 else "[OK]"
+        print(f"  Nota {off}: Erro de {df:+d} {flag}")
+
+    print("="*80)
+
+def main():
+    print("="*80)
+    print(f"TESTE COMPLETO DE PRECISÃO - {len(REDACOES)} REDAÇÕES")
+    print("="*80)
+    
+    # Enviar redações
+    ids = enviar_lote()
     
     # Aguardar processamento
     tempo_espera = 150 # 2m30s para garantir
@@ -99,67 +157,17 @@ def main():
     print("\n" + "="*80)
     print("RESULTADOS DO TESTE")
     print("="*80)
-    
-    resultados = []
-    
     print(f"{'NOME':<30} | {' ID':<4} | {'OFICIAL':<7} | {'IA':<7} | {'DIFF':<5} | {'STATUS'}")
     print("-" * 80)
     
+    resultados = []
     for rid, nota_oficial, nome in ids:
-        data = consultar_resultado(rid)
-        
-        if data.get('status') == 'CONCLUIDO':
-            # Verificar se resultado_json existe
-            res_json = data.get('resultado_json')
-            if res_json:
-                nota_ia = res_json.get('nota_final', 0)
-                diff = nota_ia - nota_oficial
-                
-                # Check discrepância (pra ver se o sistema de banca funcionou)
-                detalhes = res_json.get('detalhes', [])
-                num_corretores = len(detalhes)
-                info_banca = f"({num_corretores} corr)"
-                
-                if abs(diff) <= 20:
-                    status = "[OK+]"
-                elif abs(diff) <= 40:
-                    status = "[OK]"
-                else:
-                    status = "[WARN]"
-                
-                print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {nota_ia:<7} | {diff:+5d} | {status} {info_banca}")
-                resultados.append((nota_oficial, nota_ia, diff))
-            else:
-                print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {'ERRO':<7} | {'-':<5} | JSON ausente")
-        else:
-            status_atual = data.get('status', 'ERRO')
-            if status_atual == 'PENDENTE' or status_atual == 'PROCESSANDO':
-                 # Tenta esperar um pouco mais para essa específica se estiver pendente
-                 print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {'...':<7} | {'-':<5} | Still {status_atual}")
-            else:
-                 print(f"{nome[:30]:<30} | {rid:<4} | {nota_oficial:<7} | {'FALHA':<7} | {'-':<5} | {status_atual}")
+        resultado = processar_resultado(rid, nota_oficial, nome)
+        if resultado is not None:
+            resultados.append(resultado)
 
     # Estatísticas
-    if resultados:
-        print("\n" + "="*80)
-        print("ESTATÍSTICAS FINAIS")
-        print("="*80)
-        diffs = [abs(r[2]) for r in resultados]
-        ideal = sum(1 for d in diffs if d <= 20)
-        aceitavel = sum(1 for d in diffs if d <= 40)
-        
-        print(f"Total Analisado: {len(diffs)}")
-        print(f"Desvio Médio Absoluto: {sum(diffs)/len(diffs):.1f} pontos")
-        print(f"Meta Ideal (±20): {ideal}/{len(diffs)} ({ideal/len(diffs)*100:.0f}%)")
-        print(f"Meta Aceitável (±40): {aceitavel}/{len(diffs)} ({aceitavel/len(diffs)*100:.0f}%)")
-        
-        # Verificar se as notas baixas ainda são o problema
-        print("\nAnálise por Faixa:")
-        for off, ia, df in resultados:
-            flag = "[WARN]" if abs(df) > 40 else "[OK]"
-            print(f"  Nota {off}: Erro de {df:+d} {flag}")
-            
-        print("="*80)
+    exibir_estatisticas(resultados)
 
 if __name__ == "__main__":
     main()

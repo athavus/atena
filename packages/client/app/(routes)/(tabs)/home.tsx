@@ -14,18 +14,84 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import Header from "../../../components/Header";
 import { Colors } from "../../../constants/Colors";
 import { Fonts } from "../../../constants/Fonts";
-import { api } from "../../../utils/api";
+import { api, RedacaoResult } from "../../../utils/api";
 import { storage } from "../../../utils/config";
 
-const DICAS = [
-  "Use conectivos como 'Além disso' e 'Contudo' para melhorar a coesão.",
-  "Mantenha sua proposta de intervenção detalhada com: Agente, Ação, Meio e Efeito.",
-  "Tente usar repertórios sociológicos para embasar seus argumentos.",
-  "Evite repetições de palavras. Use sinônimos para tornar a leitura fluida.",
-  "O título não é obrigatório no ENEM, mas pode ajudar a fechar o tema.",
-];
-
 const ESSAYS_PER_LEVEL = 2; // Sobe de nível a cada 2 redações
+
+const FOCO_DESCRIPTIONS: Record<number, string> = {
+  1: "gramática e ortografia.",
+  2: "repertório sociocultural.",
+  3: "argumentação e coerência.",
+  4: "conectivos e coesão.",
+};
+
+function getFocoDescription(competenciaId: number): string {
+  return FOCO_DESCRIPTIONS[competenciaId] ?? "proposta de intervenção.";
+}
+
+function calculateStats(concluidas: RedacaoResult[]) {
+  const total = concluidas.length;
+  const somaNotas = concluidas.reduce(
+    (acc, r) => acc + (r.resultado_json?.nota_final || 0),
+    0,
+  );
+  const media = total > 0 ? Math.round(somaNotas / total) : 0;
+
+  // Cálculo de Nível (Ex: Level 1 = 0-1 red, Level 2 = 2-3 red, etc.)
+  const level = Math.floor(total / ESSAYS_PER_LEVEL) + 1;
+  const progressInLevel = total % ESSAYS_PER_LEVEL;
+  const xpProgress = (progressInLevel / ESSAYS_PER_LEVEL) * 100;
+
+  return { total, media, level, xpProgress };
+}
+
+function countTodayEssays(redacoes: RedacaoResult[]): number {
+  const hoje = new Date().toISOString().split("T")[0];
+  return redacoes.filter((r) => (r.criado_em || "").startsWith(hoje)).length;
+}
+
+function accumulateCompetencias(concluidas: RedacaoResult[]) {
+  const somaComps = [0, 0, 0, 0, 0];
+  const contComps = [0, 0, 0, 0, 0];
+
+  for (const r of concluidas) {
+    const competencias = r.resultado_json?.competencias ?? [];
+    for (const c of competencias) {
+      somaComps[c.competencia - 1] += c.nota;
+      contComps[c.competencia - 1]++;
+    }
+  }
+
+  return { somaComps, contComps };
+}
+
+function calculateFocoEstudo(
+  concluidas: RedacaoResult[],
+): { id: number; nota: number } | null {
+  if (concluidas.length === 0) return null;
+
+  const { somaComps, contComps } = accumulateCompetencias(concluidas);
+  let minMedia = 200;
+  let minId = 1;
+  let found = false;
+
+  for (let idx = 0; idx < somaComps.length; idx++) {
+    if (contComps[idx] === 0) continue;
+    const media = somaComps[idx] / contComps[idx];
+    if (media < minMedia) {
+      minMedia = media;
+      minId = idx + 1;
+      found = true;
+    }
+  }
+
+  if (found && minMedia < 180) {
+    // Só foca se não for nota máxima
+    return { id: minId, nota: Math.round(minMedia) };
+  }
+  return null;
+}
 
 export default function HomeScreen() {
   const router = useRouter();
@@ -38,7 +104,6 @@ export default function HomeScreen() {
   });
   const [isLoading, setIsLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [dicaDia, setDicaDia] = useState("");
   const [lastEssays, setLastEssays] = useState<{ id: number; tema: string }[]>(
     [],
   );
@@ -58,19 +123,7 @@ export default function HomeScreen() {
       const redacoes = await api.listarRedacoes();
       const concluidas = redacoes.filter((r) => r.status === "CONCLUIDO");
 
-      const total = concluidas.length;
-      const somaNotas = concluidas.reduce(
-        (acc, r) => acc + (r.resultado_json?.nota_final || 0),
-        0,
-      );
-      const media = total > 0 ? Math.round(somaNotas / total) : 0;
-
-      // Cálculo de Nível (Ex: Level 1 = 0-1 red, Level 2 = 2-3 red, etc.)
-      const level = Math.floor(total / ESSAYS_PER_LEVEL) + 1;
-      const progressInLevel = total % ESSAYS_PER_LEVEL;
-      const xpProgress = (progressInLevel / ESSAYS_PER_LEVEL) * 100;
-
-      setStats({ total, media, level, xpProgress });
+      setStats(calculateStats(concluidas));
 
       // Pega as últimas 3 redações
       setLastEssays(
@@ -78,47 +131,11 @@ export default function HomeScreen() {
       );
 
       // Meta Diária (Redações enviadas HOJE)
-      const hoje = new Date().toISOString().split("T")[0];
-      const enviadasHoje = redacoes.filter((r) =>
-        (r.criado_em || "").startsWith(hoje),
-      ).length;
+      const enviadasHoje = countTodayEssays(redacoes);
       setDailyGoal((prev) => ({ ...prev, current: enviadasHoje }));
 
       // Cálculo do Foco de Estudo (Menor média por competência)
-      if (concluidas.length > 0) {
-        const somaComps = [0, 0, 0, 0, 0];
-        const contComps = [0, 0, 0, 0, 0];
-
-        concluidas.forEach((r) => {
-          r.resultado_json?.competencias?.forEach((c) => {
-            somaComps[c.competencia - 1] += c.nota;
-            contComps[c.competencia - 1]++;
-          });
-        });
-
-        let minMedia = 200;
-        let minId = 1;
-        let found = false;
-
-        somaComps.forEach((soma, idx) => {
-          if (contComps[idx] > 0) {
-            const media = soma / contComps[idx];
-            if (media < minMedia) {
-              minMedia = media;
-              minId = idx + 1;
-              found = true;
-            }
-          }
-        });
-
-        if (found && minMedia < 180) {
-          // Só foca se não for nota máxima
-          setFocoEstudo({ id: minId, nota: Math.round(minMedia) });
-        }
-      }
-
-      // Escolhe dica aleatória
-      setDicaDia(DICAS[Math.floor(Math.random() * DICAS.length)]);
+      setFocoEstudo(calculateFocoEstudo(concluidas));
     } catch (error) {
       console.error("Erro ao carregar dados da Home:", error);
     } finally {
@@ -206,16 +223,7 @@ export default function HomeScreen() {
               <Text style={styles.focoTitle}>Competência {focoEstudo.id}</Text>
               <Text style={styles.focoDesc}>
                 Sua média nesta área é {focoEstudo.nota}. Recomendo praticar
-                mais{" "}
-                {focoEstudo.id === 1
-                  ? "gramática e ortografia."
-                  : focoEstudo.id === 2
-                    ? "repertório sociocultural."
-                    : focoEstudo.id === 3
-                      ? "argumentação e coerência."
-                      : focoEstudo.id === 4
-                        ? "conectivos e coesão."
-                        : "proposta de intervenção."}
+                mais {getFocoDescription(focoEstudo.id)}
               </Text>
             </View>
           </View>

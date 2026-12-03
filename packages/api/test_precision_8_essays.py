@@ -3,9 +3,9 @@
 Teste Completo de Precisão - 8 Redações (920 a 240)
 """
 
-import requests
-import json
 import time
+
+import requests
 
 TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0ZV9maW5hbEBleGVtcGxvLmNvbSIsImV4cCI6MTc2OTMxMTA2Nn0.7p52IpdNKXFpOrVVVbIns89QFaw3VJMtBnN-I4Nbq8k"
 BASE_URL = "http://localhost:8000/api/v1/redacoes/"
@@ -70,7 +70,7 @@ def enviar_redacao(redacao):
     try:
         resp = requests.post(BASE_URL, headers={"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}, json=payload)
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
         return {"id": None, "error": str(e)}
 
 def consultar_resultado(redacao_id):
@@ -78,15 +78,10 @@ def consultar_resultado(redacao_id):
     try:
         resp = requests.get(f"{BASE_URL}{redacao_id}", headers={"Authorization": f"Bearer {TOKEN}"})
         return resp.json()
-    except Exception as e:
+    except (requests.RequestException, ValueError) as e:
         return {"status": "ERRO", "error": str(e)}
 
-def main():
-    print("="*80)
-    print(f"TESTE FINAL - 8 REDAÇÕES (920 a 240)")
-    print("="*80)
-    
-    # Enviar redações
+def enviar_lote():
     print("\n[FASE 1] Enviando redações...")
     ids = []
     for i, red in enumerate(REDACOES, 1):
@@ -99,6 +94,62 @@ def main():
         else:
             print(f"✗ Erro: {result}")
         time.sleep(1)
+    return ids
+
+def _classificar_status(diff):
+    if abs(diff) <= 20:
+        return "[OK+]"
+    if abs(diff) <= 40:
+        return "[OK]"
+    return "[WARN]"
+
+def processar_resultado(rid, nota_oficial, nome):
+    data = consultar_resultado(rid)
+    if data.get('status') != 'CONCLUIDO':
+        print(f"{nome[:30]:<30} | {nota_oficial:<7} | {'...':<7} | {'-':<5} | {data.get('status')}")
+        return None
+
+    res_json = data.get('resultado_json')
+    if not res_json:
+        print(f"{nome[:30]:<30} | {nota_oficial:<7} | {'ERRO':<7} | {'-':<5} | JSON ausente")
+        return None
+
+    nota_ia = res_json.get('nota_final', 0)
+    diff = nota_ia - nota_oficial
+    status = _classificar_status(diff)
+    print(f"{nome[:30]:<30} | {nota_oficial:<7} | {nota_ia:<7} | {diff:+5d} | {status}")
+    return (nota_oficial, nota_ia, diff)
+
+def exibir_estatisticas(resultados):
+    if not resultados:
+        return
+
+    print("\n" + "="*80)
+    print("ESTATÍSTICAS FINAIS")
+    print("="*80)
+    diffs = [abs(r[2]) for r in resultados]
+    ideal = sum(1 for d in diffs if d <= 20)
+    aceitavel = sum(1 for d in diffs if d <= 40)
+
+    print(f"Total Analisado: {len(diffs)}")
+    print(f"Desvio Médio Absoluto: {sum(diffs)/len(diffs):.1f} pontos")
+    print(f"Meta Ideal (±20): {ideal}/{len(diffs)} ({ideal/len(diffs)*100:.0f}%)")
+    print(f"Meta Aceitável (±40): {aceitavel}/{len(diffs)} ({aceitavel/len(diffs)*100:.0f}%)")
+
+    print("\nAnálise por Faixa:")
+    for off, ia, df in resultados:
+        flag = "[WARN]" if abs(df) > 40 else "[OK]"
+        print(f"  Nota {off}: IA {ia} ({df:+d}) {flag}")
+
+    print("="*80)
+
+def main():
+    print("="*80)
+    print("TESTE FINAL - 8 REDAÇÕES (920 a 240)")
+    print("="*80)
+    
+    # Enviar redações
+    ids = enviar_lote()
     
     # Aguardar processamento
     tempo_espera = 180 # 3 minutos
@@ -109,55 +160,17 @@ def main():
     print("\n" + "="*80)
     print("RESULTADOS DO TESTE")
     print("="*80)
-    
-    resultados = []
-    
     print(f"{'NOME':<30} | {'OFICIAL':<7} | {'IA':<7} | {'DIFF':<5} | {'STATUS'}")
     print("-" * 80)
     
+    resultados = []
     for rid, nota_oficial, nome in ids:
-        data = consultar_resultado(rid)
-        
-        if data.get('status') == 'CONCLUIDO':
-            res_json = data.get('resultado_json')
-            if res_json:
-                nota_ia = res_json.get('nota_final', 0)
-                diff = nota_ia - nota_oficial
-                
-                if abs(diff) <= 20:
-                    status = "[OK+]"
-                elif abs(diff) <= 40:
-                    status = "[OK]"
-                else:
-                    status = "[WARN]"
-                
-                print(f"{nome[:30]:<30} | {nota_oficial:<7} | {nota_ia:<7} | {diff:+5d} | {status}")
-                resultados.append((nota_oficial, nota_ia, diff))
-            else:
-                print(f"{nome[:30]:<30} | {nota_oficial:<7} | {'ERRO':<7} | {'-':<5} | JSON ausente")
-        else:
-            print(f"{nome[:30]:<30} | {nota_oficial:<7} | {'...':<7} | {'-':<5} | {data.get('status')}")
+        resultado = processar_resultado(rid, nota_oficial, nome)
+        if resultado is not None:
+            resultados.append(resultado)
 
     # Estatísticas
-    if resultados:
-        print("\n" + "="*80)
-        print("ESTATÍSTICAS FINAIS")
-        print("="*80)
-        diffs = [abs(r[2]) for r in resultados]
-        ideal = sum(1 for d in diffs if d <= 20)
-        aceitavel = sum(1 for d in diffs if d <= 40)
-        
-        print(f"Total Analisado: {len(diffs)}")
-        print(f"Desvio Médio Absoluto: {sum(diffs)/len(diffs):.1f} pontos")
-        print(f"Meta Ideal (±20): {ideal}/{len(diffs)} ({ideal/len(diffs)*100:.0f}%)")
-        print(f"Meta Aceitável (±40): {aceitavel}/{len(diffs)} ({aceitavel/len(diffs)*100:.0f}%)")
-        
-        print("\nAnálise por Faixa:")
-        for off, ia, df in resultados:
-            flag = "[WARN]" if abs(df) > 40 else "[OK]"
-            print(f"  Nota {off}: IA {ia} ({df:+d}) {flag}")
-            
-        print("="*80)
+    exibir_estatisticas(resultados)
 
 if __name__ == "__main__":
     main()

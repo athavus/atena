@@ -1,22 +1,22 @@
 import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  TouchableOpacity,
+  ActivityIndicator,
   Alert,
+  Image,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TouchableOpacity,
+  View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useState, useCallback } from "react";
 import { useRouter, useFocusEffect } from "expo-router";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import Header from "../../../components/Header";
 import { Colors } from "../../../constants/Colors";
 import { api, RedacaoStatus } from "../../../utils/api";
 import { storage, Config } from "../../../utils/config";
 import * as ImagePicker from "expo-image-picker";
-import { Image, ActivityIndicator } from "react-native";
 
 export default function ProfileScreen() {
   const router = useRouter();
@@ -172,7 +172,7 @@ export default function ProfileScreen() {
             try {
               await api.deleteProfilePhoto();
               setProfilePhoto(null);
-            } catch (error) {
+            } catch {
               Alert.alert("Erro", "Não foi possível remover a foto.");
             }
           },
@@ -200,6 +200,22 @@ export default function ProfileScreen() {
     );
   };
 
+  const renderAvatarContent = () => {
+    if (isUploading) {
+      return <ActivityIndicator color={Colors.primary} />;
+    }
+    if (profilePhoto) {
+      return (
+        <Image
+          source={{ uri: profilePhoto }}
+          style={styles.avatarImage}
+          onError={() => setProfilePhoto(null)}
+        />
+      );
+    }
+    return <Ionicons name="person" size={60} color={Colors.text} />;
+  };
+
   return (
     <SafeAreaView style={styles.container} edges={["top"]}>
       <Header />
@@ -216,17 +232,7 @@ export default function ProfileScreen() {
             onPress={showPhotoOptions}
             disabled={isUploading}
           >
-            {isUploading ? (
-              <ActivityIndicator color={Colors.primary} />
-            ) : profilePhoto ? (
-              <Image
-                source={{ uri: profilePhoto }}
-                style={styles.avatarImage}
-                onError={() => setProfilePhoto(null)}
-              />
-            ) : (
-              <Ionicons name="person" size={60} color={Colors.text} />
-            )}
+            {renderAvatarContent()}
             <View style={styles.editBadge}>
               <Ionicons name="pencil" size={16} color="#1a1a1a" />
             </View>

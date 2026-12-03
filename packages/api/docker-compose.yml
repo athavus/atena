@@ -1,9 +1,14 @@
-
-
 services:
   db:
-    image: postgres:15
+    image: pgvector/pgvector:pg15
     container_name: postgres_db
+    restart: unless-stopped
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -21,52 +26,94 @@ services:
   redis:
     image: redis:7
     container_name: redis_queue
+    restart: unless-stopped
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: redis-server --appendonly yes --maxmemory 200mb --maxmemory-policy allkeys-lru
     ports:
       - "127.0.0.1:6379:6379"
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
 
   api:
     build:
       context: .
       dockerfile: backend/Dockerfile
     container_name: fastapi_api
-    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload
-    volumes:
-      - ./backend:/app/backend
-      - ./shared:/app/shared
-      - ./worker:/app/worker
+    restart: unless-stopped
+    mem_limit: 512m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: uvicorn backend.main:app --host 0.0.0.0 --port 8000 --workers 2
     ports:
       - "8000:8000"
     environment:
       - DATABASE_URL=${DATABASE_URL}
       - CELERY_BROKER_URL=${CELERY_BROKER_URL}
-      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - MISTRAL_API_KEY=${MISTRAL_API_KEY:-}
+      - MISTRAL_MODEL=${MISTRAL_MODEL:-mistral-medium-latest}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - PPLX_API_KEY=${PPLX_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-google}
+      - LLM_MODEL=${LLM_MODEL:-gemini-2.0-flash}
+      - LLM_FALLBACK_ORDER=${LLM_FALLBACK_ORDER:-google,groq,mistral,openrouter,openai,perplexity}
       - SECRET_KEY=${SECRET_KEY}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-*}
     depends_on:
       db:
         condition: service_healthy
       redis:
-        condition: service_started
+        condition: service_healthy
 
   worker:
     build:
       context: .
       dockerfile: worker/Dockerfile
     container_name: celery_worker
-    command: celery -A celery_app.celery_app worker --loglevel=info
+    restart: unless-stopped
+    mem_limit: 1024m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    command: celery -A celery_app.celery_app worker --loglevel=info -Q correcoes,celery --concurrency=2 --max-tasks-per-child=50 --max-memory-per-child=400000
     volumes:
-      - ./worker:/app
-      - ./shared:/app/shared
+      - fastembed_cache:/home/appuser/.cache
     environment:
       - DATABASE_URL=${DATABASE_URL}
       - SECRET_KEY=${SECRET_KEY}
       - CELERY_BROKER_URL=${CELERY_BROKER_URL}
-      - GOOGLE_API_KEY=${GOOGLE_API_KEY}
-      - PERPLEXITY_API_KEY=${PPLX_API_KEY}
-      - LLM_PROVIDER=google
-      - LLM_MODEL=gemini-2.0-flash
+      - CELERY_RESULT_BACKEND=${CELERY_RESULT_BACKEND}
+      - GOOGLE_API_KEY=${GOOGLE_API_KEY:-}
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - MISTRAL_API_KEY=${MISTRAL_API_KEY:-}
+      - MISTRAL_MODEL=${MISTRAL_MODEL:-mistral-medium-latest}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - PPLX_API_KEY=${PPLX_API_KEY:-}
+      - LLM_PROVIDER=${LLM_PROVIDER:-google}
+      - LLM_MODEL=${LLM_MODEL:-gemini-2.0-flash}
+      - LLM_FALLBACK_ORDER=${LLM_FALLBACK_ORDER:-google,groq,mistral,openrouter,openai,perplexity}
     depends_on:
-      api:
-        condition: service_started
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
 
 volumes:
   postgres_data:
+  fastembed_cache:
